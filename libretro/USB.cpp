@@ -20,6 +20,7 @@
 #include "../pcsx2/USB/USB.h"
 #include "../pcsx2/USB/libretro-usb/USBinternal.h"
 #include "../pcsx2/USB/libretro-usb/usb-guncon2.h"
+#include "../pcsx2/USB/libretro-usb/usb-eyetoy.h"
 #include "../pcsx2/USB/libretro-usb/usb-hid.h"
 #include "../pcsx2/SaveState.h"
 
@@ -57,6 +58,9 @@ static retro_atomic_int_t s_port_selection[USB::NUM_PORTS] = {
 	RETRO_ATOMIC_INT_INITIALIZER(PackPortSelection(USB_DEV_NONE, 0)),
 	RETRO_ATOMIC_INT_INITIALIZER(PackPortSelection(USB_DEV_NONE, 1))};
 static retro_atomic_int_t s_devices_dirty = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* An EyeToy per socket, from the pcsx2_usb<N> options (libretro thread). */
+static retro_atomic_int_t s_eyetoy[USB::NUM_PORTS] = {
+	RETRO_ATOMIC_INT_INITIALIZER(0), RETRO_ATOMIC_INT_INITIALIZER(0)};
 
 /* Attached-device metadata is owned exclusively by the CPU/IOP thread. */
 static USBDevice* s_usb_device[USB::NUM_PORTS] = { nullptr, nullptr };
@@ -79,6 +83,27 @@ void USBSetPortDevice(unsigned port, int device, unsigned input_port)
 	}
 }
 
+void USBSetEyeToy(unsigned port, bool present)
+{
+	if (port < USB::NUM_PORTS)
+	{
+		retro_atomic_store_release_int(&s_eyetoy[port], present ? 1 : 0);
+		retro_atomic_store_release_int(&s_devices_dirty, 1);
+	}
+}
+
+/* What socket `port` should hold: an EyeToy the options put there, else the
+ * device the frontend's controller-port choice asked for. */
+static void DesiredDevice(u32 port, int* device, unsigned* input_port)
+{
+	UnpackPortSelection(retro_atomic_load_acquire_int(&s_port_selection[port]), device, input_port);
+	if (retro_atomic_load_acquire_int(&s_eyetoy[port]))
+	{
+		*device = USB_DEV_EYETOY;
+		*input_port = port;
+	}
+}
+
 static OHCIPort& GetOHCIPort(u32 port)
 {
 	const u32 rhport = (port < s_qemu_ohci->num_ports) ? port : 0;
@@ -89,7 +114,7 @@ static void USBCreateDevice(u32 port)
 {
 	int device;
 	unsigned input_port;
-	UnpackPortSelection(retro_atomic_load_acquire_int(&s_port_selection[port]), &device, &input_port);
+	DesiredDevice(port, &device, &input_port);
 	USBDevice* dev = nullptr;
 	switch (device)
 	{
@@ -101,6 +126,9 @@ static void USBCreateDevice(u32 port)
 			break;
 		case USB_DEV_GUNCON2:
 			dev = usb_guncon2::CreateDevice(port, input_port);
+			break;
+		case USB_DEV_EYETOY:
+			dev = usb_eyetoy::CreateDevice(port, 0);
 			break;
 		default:
 			return;
@@ -139,8 +167,7 @@ static void USBReconcileDevices()
 	{
 		int desired_device;
 		unsigned desired_input_port;
-		UnpackPortSelection(retro_atomic_load_acquire_int(&s_port_selection[port]),
-			&desired_device, &desired_input_port);
+		DesiredDevice(port, &desired_device, &desired_input_port);
 		if (s_usb_device_type[port] == desired_device &&
 			(s_usb_device_type[port] == USB_DEV_NONE || s_usb_device_input_port[port] == desired_input_port))
 		{

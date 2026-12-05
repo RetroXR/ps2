@@ -77,9 +77,14 @@ enum UsbPortDevice
 	USB_DEV_KEYBOARD,
 	USB_DEV_MOUSE,
 	USB_DEV_GUNCON2,
+	USB_DEV_EYETOY,
 };
 
 void USBSetPortDevice(unsigned port, int device, unsigned input_port);
+/* An EyeToy in USB socket `port` (the pcsx2_usb<N> option). It takes the
+ * socket whatever the controller-port device asked for: the frontend's
+ * picture is its camera (USB/libretro-usb/cam-libretro.h). */
+void USBSetEyeToy(unsigned port, bool present);
 
 void USBinit(void);
 void USBasync(u32 cycles);

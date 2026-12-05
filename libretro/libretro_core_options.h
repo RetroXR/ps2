@@ -1140,6 +1140,34 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "disabled"
    },
    {
+      "pcsx2_usb1",
+      "Input > USB Port 1",
+      "USB Port 1",
+      "The device in the console's first front USB socket. An EyeToy films what the frontend's camera hands the core (RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE); its microphone is not attached. Takes the socket from a GunCon 2 chosen on controller port 1.",
+      NULL,
+      "input",
+      {
+         { "none", "Nothing" },
+         { "eyetoy", "EyeToy" },
+         { NULL, NULL },
+      },
+      "none"
+   },
+   {
+      "pcsx2_usb2",
+      "Input > USB Port 2",
+      "USB Port 2",
+      "The device in the console's second front USB socket. An EyeToy films what the frontend's camera hands the core (RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE); its microphone is not attached. Takes the socket from a GunCon 2 chosen on controller port 2.",
+      NULL,
+      "input",
+      {
+         { "none", "Nothing" },
+         { "eyetoy", "EyeToy" },
+         { NULL, NULL },
+      },
+      "none"
+   },
+   {
       "pcsx2_axis_deadzone1",
       "Input > Port 1 > Analog Deadzone",
       "Port 1 > Analog Deadzone",

@@ -31,6 +31,7 @@
 #include "../pcsx2/FW.h"
 #include "../pcsx2/DEV9/link_eth.h"
 #include "../pcsx2/USB/USB.h"
+#include "../pcsx2/USB/libretro-usb/cam-libretro.h"
 #include "../pcsx2/DEV9/ATA/HddCreate.h"
 #include "../pcsx2/MTVU.h"
 #include "../pcsx2/Counters.h"
@@ -463,6 +464,69 @@ static void dev9_ensure_hdd_image(u32 size_sectors)
 	log_cb(RETRO_LOG_INFO, "DEV9: creating HDD image '%s'\n", path);
 	if (hdd_create(path, (u64)size_sectors * 512) != 0)
 		log_cb(RETRO_LOG_ERROR, "DEV9: failed to create HDD image '%s'\n", path);
+}
+
+/* The frontend's camera, for the EyeToy (USB/libretro-usb/cam-libretro.h). */
+static retro_camera_callback s_camera;
+static bool s_camera_offered = false;
+static bool s_camera_running = false;
+static bool s_usb_eyetoy[2] = {false, false};
+
+static void RETRO_CALLCONV camera_frame(const uint32_t* buffer, unsigned width, unsigned height, size_t pitch)
+{
+	usb_eyetoy::libretro_camera::PushFrame(buffer, width, height, pitch);
+}
+
+/* Asked once, as the game loads: libretro.h wants the interface asked for in
+ * retro_load_game. Nothing is started until a game opens an EyeToy's camera. */
+static void camera_request(void)
+{
+	memset(&s_camera, 0, sizeof(s_camera));
+	s_camera.caps                  = UINT64_C(1) << RETRO_CAMERA_BUFFER_RAW_FRAMEBUFFER;
+	s_camera.width                 = usb_eyetoy::libretro_camera::kRequestWidth;
+	s_camera.height                = usb_eyetoy::libretro_camera::kRequestHeight;
+	s_camera.frame_raw_framebuffer = camera_frame;
+	s_camera_offered = environ_cb(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &s_camera)
+		&& s_camera.start && s_camera.stop;
+	s_camera_running = false;
+	log_cb(s_camera_offered ? RETRO_LOG_INFO : RETRO_LOG_WARN, "[USB] frontend camera %s\n",
+		s_camera_offered ? "offered" : "not offered: an EyeToy will show a black picture");
+}
+
+/* From retro_run, the only place libretro.h lets a core start or stop the
+ * camera: follows whether a game has an EyeToy's camera open. */
+static void camera_sync(void)
+{
+	if (!s_camera_offered)
+		return;
+	const bool want = usb_eyetoy::libretro_camera::Wanted();
+	if (want == s_camera_running)
+		return;
+	if (want)
+	{
+		s_camera_running = s_camera.start();
+		log_cb(RETRO_LOG_WARN, "[USB] frontend camera %s\n", s_camera_running ? "started" : "refused to start");
+		if (!s_camera_running)
+			s_camera_offered = false; /* asked once a run, not every frame */
+	}
+	else
+	{
+		s_camera.stop();
+		s_camera_running = false;
+		log_cb(RETRO_LOG_WARN, "[USB] frontend camera stopped (%llu frames taken of %llu)\n",
+			(unsigned long long)usb_eyetoy::libretro_camera::FramesTaken(),
+			(unsigned long long)usb_eyetoy::libretro_camera::FramesPushed());
+	}
+}
+
+static void camera_release(void)
+{
+	if (s_camera_running && s_camera.stop)
+		s_camera.stop();
+	s_camera_running = false;
+	s_camera_offered = false;
+	memset(&s_camera, 0, sizeof(s_camera));
+	usb_eyetoy::libretro_camera::Reset();
 }
 
 static void check_variables(bool first_run)
@@ -1524,6 +1588,24 @@ static void check_variables(bool first_run)
 		}
 	}
 
+	/* The front USB sockets: an EyeToy in either (USBSetEyeToy). The device is
+	 * made or taken away on the IOP thread at the next USB tick, so a socket
+	 * filled mid-game reaches the game as a hot-plug. */
+	for (int i = 0; i < 2; ++i)
+	{
+		char usb_key[16];
+		snprintf(usb_key, sizeof(usb_key), "pcsx2_usb%d", i + 1);
+		var.key = usb_key;
+		const bool eyetoy = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+			&& !strcmp(var.value, "eyetoy");
+		if (first_run || eyetoy != s_usb_eyetoy[i])
+		{
+			s_usb_eyetoy[i] = eyetoy;
+			USBSetEyeToy(i, eyetoy);
+			log_cb(RETRO_LOG_WARN, "[USB] port %d: %s\n", i + 1, eyetoy ? "EyeToy" : "nothing from the options");
+		}
+	}
+
 	/* The multitap: lays the libretro ports out again (PADSetMultitap)
 	 * and turns the SIO2's taps on through PAD::LoadConfig, which
 	 * ApplySettings runs with the EE paused. Read live, as PCEE2's. */
@@ -2538,6 +2620,7 @@ bool retro_load_game(const struct retro_game_info* game)
 	VMManager::LoadSettings();
 
 	check_variables(true);
+	camera_request();
 
 	if (setting_bios.empty())
 	{
@@ -2891,6 +2974,7 @@ void retro_unload_game(void)
 	cpu_thread = NULL;
 	VMManager::SetVMThread(NULL);
 	libretro_teardown_cpu_thread();
+	camera_release();
 
 	retro_set_region(RETRO_REGION_NTSC); /* set back to default */
 }
@@ -2965,6 +3049,7 @@ void retro_run(void)
 
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
 		check_variables(false);
+	camera_sync();
 
 	if (pending_update_av_info)
 		update_av_info();

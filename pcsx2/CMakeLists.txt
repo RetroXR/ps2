@@ -817,6 +817,9 @@ set(pcsx2USBSources
 	USB/libretro-usb/usb-guncon2-protocol.cpp
 	USB/libretro-usb/usb-guncon2-input.cpp
 	USB/libretro-usb/usb-guncon2.cpp
+	USB/libretro-usb/usb-eyetoy.cpp
+	USB/libretro-usb/cam-libretro.cpp
+	USB/libretro-usb/jo_mpeg.cpp
 	USB/libretro-usb/usb-hid.cpp
 	USB/libretro-usb/usb-ohci.cpp
 	USB/libretro-usb/ohci_dma.c
@@ -833,6 +836,12 @@ set(pcsx2USBHeaders
 	USB/libretro-usb/queue.h
 	USB/libretro-usb/usb-guncon2-protocol.h
 	USB/libretro-usb/usb-guncon2.h
+	USB/libretro-usb/usb-eyetoy.h
+	USB/libretro-usb/usb-eyetoy-desc.h
+	USB/libretro-usb/eyetoy-videodev.h
+	USB/libretro-usb/ov519.h
+	USB/libretro-usb/cam-libretro.h
+	USB/libretro-usb/jo_mpeg.h
 	USB/libretro-usb/usb-hid.h
 	USB/shared/ringbuffer.h
 )
