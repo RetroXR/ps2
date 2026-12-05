@@ -8,6 +8,8 @@
 #     the frontend's link bus (RETRO_ENVIRONMENT_GET_LINK_INTERFACE, protocol
 #     "ps2-ilink-1394", core option pcsx2_ilink): Gran Turismo 3's i.LINK
 #     Battle, up to six consoles, and Time Crisis II's cooperative mode.
+#   - The EyeToy (pcsx2/USB/libretro-usb/usb-eyetoy.cpp, cam-libretro.cpp), its picture from the
+#     frontend's camera interface (pcsx2_usb1 / pcsx2_usb2 = eyetoy).
 #   - A native AArch64 port (pcsx2/arm64/), which the Apple-silicon macOS build
 #     runs on. No Android build: on Quest the PS2 core is another one.
 #
@@ -220,6 +222,14 @@ jobs:
           core option \`pcsx2_ilink\` -- which retroXR's i.LINK cable and
           six-port hub drive: Gran Turismo 3's i.LINK Battle, including the
           three-screen Broadcast set-up, and Time Crisis II's cooperative mode.
+
+          It also carries the **EyeToy** (USB camera): core options
+          \`pcsx2_usb1\` / \`pcsx2_usb2\` (\`none\` / \`eyetoy\`) plug it into a
+          front USB socket, and its picture comes from the frontend's camera
+          interface (\`RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE\`, raw
+          framebuffer), sent to the game as MPEG or grayscale frames. No JPEG
+          encoder and no microphone. EyeToy: Play and Play 2 see the
+          frontend's picture and are played by motion in it.
           EOF
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" \
