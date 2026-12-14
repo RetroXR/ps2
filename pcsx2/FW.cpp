@@ -600,7 +600,7 @@ static void cable_send(u64 tick, const u32* words, unsigned nwords)
 		buf[i * 4 + 2] = (u8)(words[i] >> 16);
 		buf[i * 4 + 3] = (u8)(words[i] >> 24);
 	}
-	cable.link->send(cable.handle, tick, RETRO_LINK_BROADCAST, buf, nwords * 4);
+	cable.link->send_msg(cable.handle, tick, RETRO_LINK_BROADCAST, buf, nwords * 4);
 	cable.sent++;
 }
 
@@ -684,7 +684,7 @@ static void cable_drain(void)
 		if (fw.nev >= FW_EVENTS - 4)
 			break; /* leave it on the bus: back-pressure, not loss */
 		len = sizeof(buf);
-		if (!cable.link->recv(cable.handle, &tick, &from, buf, &len))
+		if (!cable.link->recv_msg(cable.handle, &tick, &from, buf, &len))
 			break;
 		n = (unsigned)(len / 4);
 		for (i = 0; i < n; i++)

@@ -255,7 +255,7 @@ static void eth_drain(void)
 		if (eth.rx.size() >= ETH_RX_QUEUE)
 			break;
 		len = sizeof(buf);
-		if (!eth.link->recv(eth.handle, &tick, &from, buf, &len))
+		if (!eth.link->recv_msg(eth.handle, &tick, &from, buf, &len))
 			break;
 		if (len < 14)
 			continue;
@@ -301,7 +301,7 @@ static void eth_send(const u8* frame, size_t len)
 		len = ETH_FRAME_MIN;
 	}
 	eth_log_frame("out", buf, len, tick);
-	if (eth.link->send(eth.handle, tick, RETRO_LINK_BROADCAST, buf, len))
+	if (eth.link->send_msg(eth.handle, tick, RETRO_LINK_BROADCAST, buf, len))
 		eth.sent++;
 }
 

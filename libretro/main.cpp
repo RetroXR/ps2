@@ -2397,6 +2397,7 @@ void retro_init(void)
 	/* Link interface (libretro/RetroArch#19454). */
 	memset(&s_link_iface, 0, sizeof(s_link_iface));
 	s_link_interface = NULL;
+	s_link_iface.interface_version = RETRO_LINK_INTERFACE_VERSION;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &s_link_iface))
 		s_link_interface = &s_link_iface;
 
