@@ -2880,8 +2880,8 @@ bool retro_load_game(const struct retro_game_info* game)
 		FWlinkAttach();
 	/* The Ethernet cable likewise, and before the adapter is made: its MAC,
 	 * which the game reads from the adapter's EEPROM, is this console's own. */
-	if (setting_dev9_eth_link && LinkInterface())
-		ETHlinkAttach(LinkInterface(), ETH_LINK_PORT);
+	if (setting_dev9_eth_link)
+		ETHlinkAttach();
 	/* With a port attached retro_run covers a fixed span (link_run). */
 	mtgs_link_paced = LinkPaced();
 	mtgs_consumer_break = mtgs_link_paced ? link_run_break : NULL;

@@ -18,27 +18,22 @@
 
 #pragma once
 
-/* What crosses the bus, named the same in every core that speaks it -- Dolphin's
- * broadband adapter included, so a GameCube and a PS2 can share one hub and
- * simply see each other's broadcasts, as they would on a real one. One message
- * is one Ethernet II frame exactly as it is on the wire, destination MAC first,
- * with neither preamble nor FCS. Every frame goes to every console on the bus,
- * as a hub repeats it; each adapter keeps what is addressed to it. */
-#define ETH_LINK_PROTOCOL "ethernet"
+/* What crosses the bus (protocol "ethernet", named the same in every core
+ * that speaks it -- Dolphin's broadband adapter included, so a GameCube and a
+ * PS2 can share one hub and simply see each other's broadcasts, as they would
+ * on a real one): one message is one Ethernet II frame exactly as it is on
+ * the wire, destination MAC first, with neither preamble nor FCS. Every frame
+ * goes to every console on the bus, as a hub repeats it; each adapter keeps
+ * what is addressed to it. */
 
-/* The link port the cable attaches on. The i.LINK cable has port 0. */
-#define ETH_LINK_PORT 1
-
-struct retro_link_interface;
-/* Join the frontend's link bus, which is the Ethernet cable. Called before the
- * machine runs, so the MAC the game reads from the adapter's EEPROM already
- * belongs to this console alone. Safe without a frontend bus. */
-void ETHlinkAttach(const struct retro_link_interface* link, unsigned port);
+/* Join the frontend's link bus (LinkBus.h) as the Ethernet cable, port 1.
+ * Called before the machine runs, so the MAC the game reads from the
+ * adapter's EEPROM already belongs to this console alone. Safe without a
+ * frontend bus. */
+void ETHlinkAttach(void);
 void ETHlinkDetach(void);
 
 /* The IOP event that paces the cable. */
 void ethInterrupt(void);
 /* The IOP has been reset, and every pending IOP event with it. */
 void ETHiopReset(void);
-/* A vsync: where this console's frame falls on the cable's clock. */
-void ETHvsync(void);

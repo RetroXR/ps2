@@ -63,9 +63,6 @@ bool LinkPaced(void);
  * the ports attach. */
 void LinkSetConsole(unsigned number);
 unsigned LinkConsole(void);
-/* The interface itself, for the Ethernet cable, not yet on this module;
- * NULL without a bus. */
-const struct retro_link_interface* LinkInterface(void);
 
 /* retro_run: the frame-start advance, before the EE runs. */
 void LinkFrameStart(void);

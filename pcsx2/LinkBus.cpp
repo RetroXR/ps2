@@ -62,8 +62,11 @@ extern retro_log_printf_t log_cb;
 
 static const struct retro_link_port_info link_port_ilink = {
 	LINK_PORT_ILINK, RETRO_LINK_PROTOCOL_PS2_ILINK_1394, "i.LINK", LINK_IOP_HZ, 0, 0, 0};
+static const struct retro_link_port_info link_port_eth = {
+	LINK_PORT_ETH, RETRO_LINK_PROTOCOL_ETHERNET, "Network Adapter", LINK_IOP_HZ, 0,
+	RETRO_LINK_PORT_SHARED_MEDIUM, 0};
 static const struct retro_link_port_info* const link_port_list[] = {
-	&link_port_ilink, NULL};
+	&link_port_ilink, &link_port_eth, NULL};
 
 struct link_msg
 {
@@ -233,11 +236,6 @@ void LinkSetConsole(unsigned number)
 unsigned LinkConsole(void)
 {
 	return link_console;
-}
-
-const struct retro_link_interface* LinkInterface(void)
-{
-	return lk.have ? &lk.iface : NULL;
 }
 
 void LinkSetWake(void (*wake)(void))

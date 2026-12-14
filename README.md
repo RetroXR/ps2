@@ -92,8 +92,8 @@ run and every host.
 
 Consoles running in the same frontend can be cabled to one Ethernet hub. The
 network adapter's socket is the frontend's link bus
-(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`, protocol `ethernet`, link port 1, on
-the IOP's 36.864 MHz): one message is one Ethernet II frame exactly as it is on
+(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`, version 1, protocol `ethernet`, link
+port 1, a shared medium, on the IOP's 36.864 MHz): one message is one Ethernet II frame exactly as it is on
 the wire, destination MAC first, without preamble or FCS, and every frame goes
 to every other console on the bus, as a hub repeats it. Dolphin's broadband
 adapter speaks the same protocol, so a GameCube and a PS2 can share a hub. Set
@@ -119,17 +119,18 @@ could not place their memory in reach of their image and died on their first
 recompiled block.
 
 Each console has an address of its own. Every console reads the same EEPROM
-default MAC, so a console on a cable takes a Sony-OUI MAC derived from the
-handle the frontend gave it, and DHCP is answered inside the console (the
-internal server, never on the cable) with `10.x.y.z/8`, `x.y.z` the tail of that
-MAC, gateway `10.0.0.1`. No two consoles answer each other's DHCP, and a game
-set to configure itself gets an address at once.
+default MAC, so a console on a cable takes the Sony-OUI MAC `00:04:1f:01:00:n`,
+`n` its link number (`pcsx2_link_console`, 1 to 16: give every console on a hub
+a number of its own), and DHCP is answered inside the console (the internal
+server, never on the cable) with `10.1.0.n/8`, gateway `10.0.0.1`. No two
+consoles answer each other's DHCP, and a game set to configure itself gets an
+address at once.
 
 Frames are stamped on the cable's clock and handed to the SMAP when the console
 reaches that tick, polled from `smap_async`, so what a game hears depends on
-emulated time alone. The pacing is the i.LINK cable's (a helper thread calls
-`advance()`, a pause is never held up by it, frames line up across consoles) with
-a one-millisecond promise. A console whose renderer dies stops publishing, and
+emulated time alone. The pacing is the i.LINK cable's (`pcsx2/LinkBus.cpp`,
+above), with a one-millisecond promise; what has arrived and not yet been taken
+is saved in the `LinkBus` block. A console whose renderer dies stops publishing, and
 everything on its cable waits for it -- deliberately: there is no timeout, so a
 cabled machine can only be released by pulling its cable.
 
