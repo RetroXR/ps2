@@ -1,0 +1,45 @@
+# Two PlayStation 2s on Time Crisis II (USA, SLUS-20219) joined by an i.LINK
+# cable (ps2-ilink-1394, port 0), on the link interface v1. Both get the
+# same buttons: memory card slot 1, no new file, past the intro and the
+# title to Arcade, then Link. There the two consoles find each other over
+# the cable and each takes a side -- console 0 the right (Robert), console 1
+# the left (Keith) -- and Story Mode starts linked: Stage 1 at about frame
+# 4100. The game's i.LINK driver sends from frame 2900 on, six packets a
+# frame. The state is saved on the Link screen, with packets crossing.
+#
+# Binds: pcsx2, the core; tc2, the disc; sys, a system folder with
+# pcsx2/bios/SCPH-39001.bin (USA v1.60). The software renderer draws, so the
+# harness needs no GPU. Each console has a link number of its own, so their
+# i.LINK IDs differ though they share the folder's NVRAM.
+#
+# PCSX2's own state load is not exact: a machine loaded from the state runs
+# a few cycles apart from the one that saved it, as Dolphin's does (RetroArch's
+# samples/link/proofs/README.md). The rewound run plays on linked to the same
+# picture at the end, with another trace; the from run, a state loaded after
+# one frame of a new process, freezes the picture, linked or not. The proof is
+# the other four: PROOF_RUNS='first again reversed shuffled'.
+# The RTC starts at the calendar the harness gives: 2027-01-01 00:00 UTC.
+calendar 1798761600 0
+system sys
+# The core builds its machine in its first retro_run: a run from the state
+# runs one frame of each console first.
+console 0 core=pcsx2 rom=tc2 warm=1
+console 1 core=pcsx2 rom=tc2 warm=1
+option 0 pcsx2_bios SCPH-39001.bin
+option 1 pcsx2_bios SCPH-39001.bin
+option 0 pcsx2_renderer Software (SW)
+option 1 pcsx2_renderer Software (SW)
+option 0 pcsx2_fastboot enabled
+option 1 pcsx2_fastboot enabled
+option 0 pcsx2_link_console 1
+option 1 pcsx2_link_console 2
+input 0 0 tc2_ilink.inp
+input 1 0 tc2_ilink.inp
+0 cable 0:0 1:0
+2800 checkpoint menu
+3300 checkpoint sides
+3350 save mid
+3350 checkpoint saved
+4200 checkpoint stage1
+4800 checkpoint play
+4800 end

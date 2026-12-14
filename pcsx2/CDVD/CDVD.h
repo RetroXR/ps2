@@ -157,6 +157,10 @@ extern void cdvdReadLanguageParams(u8* config);
 extern void cdvdLoadNVRAM(void);
 extern void cdvdSaveNVRAM(void);
 extern void cdvdReset(void);
+/* The frontend's calendar, when it has one (main.cpp): the UTC seconds the
+ * clock starts the content at. cdvdReset sets the RTC from it, else from the
+ * host's clock. */
+extern bool (*cdvdCalendarStart)(s64* utc);
 extern void cdvdVsync(void);
 extern void cdvdActionInterrupt(void);
 extern void cdvdSectorReady(void);

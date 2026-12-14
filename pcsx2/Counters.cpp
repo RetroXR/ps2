@@ -1033,10 +1033,16 @@ bool rcntFreeze(SaveStateBase *s)
 		 * the elapsed cycles by it -- and it is never written directly,
 		 * only derived from the mode register's clock source. Restoring
 		 * it raw allows a zero, which is a trap on x86 the moment the
-		 * counters next tick. Derive it again from the mode that came
-		 * back with it, exactly as rcntWmode does. */
+		 * counters next tick: a zero is derived again from the mode that
+		 * came back with it, exactly as rcntWmode does. Any other value is
+		 * kept as saved. An hblank-clocked counter's rate is the line
+		 * length when the mode was written, which a later change of video
+		 * mode does not update, so deriving it again would run the
+		 * counter at another rate than the machine that was saved. */
 		for (i = 0; i < 4; i++)
 		{
+			if (counters[i].rate)
+				continue;
 			switch (counters[i].mode.ClockSource)
 			{
 				case 0:  counters[i].rate = 2; break;

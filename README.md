@@ -88,6 +88,16 @@ link number, the core option `pcsx2_link_console` (1 to 16, read at load): give
 every console on a cable a number of its own. The ID is then the same on every
 run and every host.
 
+`tests/link/tc2_ilink.scn` is the proof in RetroArch's link harness
+(`samples/link/harness`, `make proof` with
+`PROOF_RUNS='first again reversed shuffled'`): two consoles on Time Crisis II go
+to Arcade > Link, take the right and the left player and start linked Story
+Mode, frame for frame the same in every run and whichever console runs first.
+Its state, saved on the Link screen, loads into the running consoles and plays
+on linked to the same picture, though not cycle for cycle: PCSX2's state load
+is not exact. Loaded into a new process after one frame, the picture freezes,
+linked or not.
+
 ## Ethernet (network adapter) LAN play
 
 Consoles running in the same frontend can be cabled to one Ethernet hub. The

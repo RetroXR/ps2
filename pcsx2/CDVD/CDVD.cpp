@@ -832,6 +832,8 @@ static uint cdvdBlockReadTime(CDVD_MODE_TYPE mode)
 	return (u32)((u64)PSXCLK * 10ULL / (sps * speed_x10));
 }
 
+bool (*cdvdCalendarStart)(s64* utc) = NULL;
+
 void cdvdReset(void)
 {
 	memset(&cdvd, 0, sizeof(cdvd));
@@ -851,7 +853,9 @@ void cdvdReset(void)
 	{
 		// CDVD internally uses GMT+9.  If you think the time's wrong, you're wrong.
 		// Set up your time zone and winter/summer in the BIOS.  No PS2 BIOS I know of features automatic DST.
-		const std::time_t utc_time = std::time(nullptr);
+		s64 start;
+		const std::time_t utc_time = cdvdCalendarStart && cdvdCalendarStart(&start)
+			? (std::time_t)start : std::time(nullptr);
 		const std::time_t gmt9_time = (utc_time + (60 * 60 * 9));
 		struct tm curtime = {};
 #ifdef _WIN32

@@ -164,6 +164,17 @@ static bool s_option_ilink = true;
 /* pcsx2_link_console: this console's number on the link (LinkSetConsole). */
 static unsigned s_option_link_console = 1;
 static int link_run_break(void);
+
+/* RETRO_ENVIRONMENT_GET_CALENDAR_TIME_INTERFACE, looked up in retro_init. */
+static struct retro_calendar_time_interface s_calendar;
+static bool calendar_start(s64* utc)
+{
+	struct retro_calendar_time t;
+	if (!s_calendar.get_start_time || !s_calendar.get_start_time(&t))
+		return false;
+	*utc = (s64)t.sec;
+	return true;
+}
 static std::string setting_renderer;
 static int setting_upscale_multiplier          = 1;
 static int setting_half_pixel_offset           = 0;
@@ -2410,6 +2421,13 @@ void retro_init(void)
 
 	/* Link interface (RETRO_ENVIRONMENT_GET_LINK_INTERFACE, version 1). */
 	LinkInit(environ_cb);
+
+	/* The frontend's calendar, which the RTC starts at (cdvdReset). */
+	memset(&s_calendar, 0, sizeof(s_calendar));
+	s_calendar.interface_version = RETRO_CALENDAR_TIME_INTERFACE_VERSION;
+	cdvdCalendarStart = environ_cb(RETRO_ENVIRONMENT_GET_CALENDAR_TIME_INTERFACE, &s_calendar)
+			&& s_calendar.interface_version >= 1 && s_calendar.get_start_time
+		? calendar_start : NULL;
 
 	if (setting_bios.empty())
 	{

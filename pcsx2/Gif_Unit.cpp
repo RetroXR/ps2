@@ -196,7 +196,19 @@ bool gifPathFreeze(SaveStateBase *s, u32 path)
 	const u32 realBuffLimit = gifPath.buffLimit;
 
 	SaveState_Freeze(s, gifPath.mtvu.fakePackets);
-	SaveState_FreezeMem(s, &gifPath, sizeof(gifPath) - sizeof(gifPath.mtvu));
+	if (SaveState_IsSaving(s))
+	{
+		/* Saved with the buffer pointer zeroed: it is this process's
+		 * allocation, which a load puts back below in any case, and kept
+		 * it would make two saves of the same machine differ. */
+		u8 raw[sizeof(gifPath) - sizeof(gifPath.mtvu)];
+		const size_t at = (size_t)((const u8*)&gifPath.buffer - (const u8*)&gifPath);
+		memcpy(raw, &gifPath, sizeof(raw));
+		memset(raw + at, 0, sizeof(gifPath.buffer));
+		SaveState_FreezeMem(s, raw, sizeof(raw));
+	}
+	else
+		SaveState_FreezeMem(s, &gifPath, sizeof(gifPath) - sizeof(gifPath.mtvu));
 
 	gifPath.buffer    = bufferPtr;
 	gifPath.buffSize  = realBuffSize;
