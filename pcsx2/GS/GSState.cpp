@@ -2404,6 +2404,9 @@ int GSState::Freeze(freezeData* fd, bool sizeonly)
 		return -1;
 
 	Flush(GSFlushReason::SAVESTATE);
+	/* A state can be taken between two vsyncs (a retro_run paced by the
+	 * link ends on emulated time), with draws still being rasterised. */
+	SyncLocalMem();
 
 	if (GSConfig.UserHacks_ReadTCOnClose)
 		ReadbackTextureCache();

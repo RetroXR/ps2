@@ -103,6 +103,7 @@ set(pcsx2Sources
 	Elfheader.cpp
 	FW.cpp
 	FiFo.cpp
+	LinkBus.cpp
 	FPU.cpp
 	ps2float.c
 	IopGte.c
@@ -176,6 +177,7 @@ set(pcsx2Headers
 	GameDatabase.h
 	Elfheader.h
 	FW.h
+	LinkBus.h
 	Gif.h
 	Gif_Unit.h
 	GS.h

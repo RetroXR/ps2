@@ -118,6 +118,9 @@ bool cdvdFreeze(SaveStateBase *s);
 bool psxRcntFreeze(SaveStateBase *s);
 bool sio2Freeze(SaveStateBase *s);
 bool deci2Freeze(SaveStateBase *s);
+/* The link ports on the frontend's link bus (LinkBus.cpp): optional on a
+ * load, and before fwFreeze, whose pending events are timed on its clock. */
+bool linkFreeze(SaveStateBase *s);
 /* The i.LINK controller (FW.cpp), the last block: optional on a load. */
 bool fwFreeze(SaveStateBase *s);
 

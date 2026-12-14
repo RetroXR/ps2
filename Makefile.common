@@ -264,6 +264,7 @@ SOURCES_CXX += \
 	$(LRPS2_DIR)/FiFo.cpp \
 	$(LRPS2_DIR)/FPU.cpp \
 	$(LRPS2_DIR)/FW.cpp \
+	$(LRPS2_DIR)/LinkBus.cpp \
 	$(LRPS2_DIR)/GameDatabase.cpp \
 	$(LRPS2_DIR)/GameDatabaseBuiltin.cpp \
 	$(LRPS2_DIR)/Gif.cpp \

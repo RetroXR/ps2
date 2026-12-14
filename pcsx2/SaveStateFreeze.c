@@ -136,6 +136,7 @@ bool SaveState_FreezeInternals(SaveStateBase *s)
 	/* The i.LINK controller. A state saved before it was modelled has no
 	 * such block, and fwFreeze then starts it as a lone node that has just
 	 * been powered on. */
+	okay = okay && linkFreeze(s);
 	okay = okay && fwFreeze(s);
 
 	return okay;

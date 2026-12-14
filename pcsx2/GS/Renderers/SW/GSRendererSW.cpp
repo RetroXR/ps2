@@ -43,6 +43,7 @@ static void       sw_invalidate_local_mem(GSState* gs, const GIFRegBITBLTBUF* b,
 static GSTexture* sw_get_output(GSState* gs, int i, float* scale, int* y_offset) { return SW(gs)->GetOutput(i, *scale, *y_offset); }
 static GSTexture* sw_get_feedback_output(GSState* gs, float* scale) { return SW(gs)->GetFeedbackOutput(*scale); }
 static float      sw_get_upscale_multiplier(GSState* gs) { return static_cast<float>(SW(gs)->m_hr_scale); }
+static void       sw_sync_local_mem(GSState* gs)      { SW(gs)->Sync(0); }
 #undef SW
 
 static const struct gs_state_ops s_sw_ops = {
@@ -63,7 +64,8 @@ static const struct gs_state_ops s_sw_ops = {
 	NULL, /* get_texture_scale_factor */
 	NULL, /* lookup_palette_source */
 	sw_get_output,
-	sw_get_feedback_output
+	sw_get_feedback_output,
+	sw_sync_local_mem
 };
 
 static void HiresTexRelease(GSRendererSW::HiresTex* t)

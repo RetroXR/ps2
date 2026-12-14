@@ -32,8 +32,8 @@ RetroArch reads from the Start bind.
 
 Two consoles running in the same frontend can be joined by an emulated i.LINK
 cable, carried over the frontend's link bus
-(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`, protocol `ps2-ilink-1394`, clocked on
-the IOP's 36.864 MHz). Verified with Time Crisis II (USA, `SLUS-20219`): both
+(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`, version 1, protocol `ps2-ilink-1394`,
+link port 0, clocked on the IOP's 36.864 MHz). Verified with Time Crisis II (USA, `SLUS-20219`): both
 consoles find each other in Arcade > Link, one takes the left player (Keith) and
 the other the right (Robert), and linked Story Mode plays with each console
 showing its own player's view. The option is `pcsx2_ilink` (on by default); a
@@ -63,19 +63,30 @@ the sender (every node is this same controller), so a transmit completes on
 emulated time alone. Not modelled: PHT block reads, isochronous/stream
 reception, and the i.LINK DMA channels (Sony's driver moves data by PIO).
 
+While a link port is attached, each `retro_run` covers a fixed span of
+emulated time, 615014 ticks of the IOP's clock (59.94 a second, which
+`retro_get_system_av_info` reports), not one video frame. The EE runs on its
+own thread and pauses itself at the span's end; every call into the bus is
+made on the thread running `retro_run`, which makes the frame-start advance,
+answers the advances the EE hands over when it reaches a grant, sends what
+the EE queued and queues what arrives for the EE to take at its landing tick,
+then makes the frame-end publish once the EE has stopped (`pcsx2/LinkBus.cpp`).
+Every port counts the same clock, so the i.LINK and Ethernet cables advance
+together in one `advance_multi`.
+
 Save states carry the controller (registers, FIFOs, PHT, pending events, as
-distances from the moment of saving) in an `iLink` block; states from before it
-still load, with the controller starting fresh. The cable itself is not saved --
-its clock only goes forward -- so a pair saved together and loaded together
-resumes linked play from the saved instant (verified mid-stage in Time Crisis
-II). A console waiting on the cable for a peer the frontend has stopped no
-longer blocks its own pause: the wait happens on a helper thread, and a pause
-stops the machine where it stands without running past what the cable granted,
-so saving one console while the other is paused completes at once.
+distances from the moment of saving) in an `iLink` block, the bus's clock,
+promises, grants and the messages queued both ways in a `LinkBus` block, and
+what the cable knows of the other consoles in an `iLinkCable` block; states from
+before them still load, with the controller starting fresh. The frontend saves
+the bus's own contents beside them, so a set of consoles saved together and
+loaded together resumes linked play from the saved instant.
 
 Two consoles usually share one NVRAM and so one i.LINK ID, which is the EUI-64
-the socket layer addresses peers by; a console on a cable salts it with the
-handle the frontend gave it.
+the socket layer addresses peers by. A console on a cable salts it with its
+link number, the core option `pcsx2_link_console` (1 to 16, read at load): give
+every console on a cable a number of its own. The ID is then the same on every
+run and every host.
 
 ## Ethernet (network adapter) LAN play
 

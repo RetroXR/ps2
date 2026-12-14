@@ -138,6 +138,9 @@ extern struct retro_hw_render_callback hw_render;
 struct mtgs_frame mtgs_pending;
 uint32_t mtgs_presented_mark;
 int mtgs_vsync_drained;
+int mtgs_link_paced;
+int mtgs_link_presented;
+int (*mtgs_consumer_break)(void);
 
 /* The frame gate, MTGSOwner.h. granted counts the frames retro_run let
  * the EE start and taken those the EE started, so a grant that lands
@@ -287,8 +290,9 @@ void MTGS::PostVsyncStart()
 	 * where the GS takes its copy of the registers. */
 	WaitGS(false);
 	/* Consumed by retro_run: the next frame waits for the next one,
-	 * and its input. */
-	if (!mtgs_vsync_drained && s_gate_ec_ok)
+	 * and its input. Paced by the link, the span decides where the EE
+	 * stops, not the vsync. */
+	if (!mtgs_vsync_drained && s_gate_ec_ok && !mtgs_link_paced)
 		mtgs_gate_wait();
 }
 
@@ -372,12 +376,21 @@ bool MTGS::MainLoop(bool flush_all)
 
 	for (;;)
 	{
+		bool drain_now = false;
 		if (flush_all)
 		{
 			if(!work_eventcount_check(&s_sem_event))
 				return true;
 		}
-		else
+		else if (mtgs_consumer_break && mtgs_consumer_break())
+		{
+			/* retro_run has the EE to answer: drain what is queued and
+			 * return, without waiting for more. */
+			if (!s_RingOk || retro_spsc_read_avail(&s_Ring) < sizeof(PacketTagType))
+				return true;
+			drain_now = true;
+		}
+		if (!flush_all && !drain_now)
 		{
 			/* The frontend thread must never park unboundedly: a wedged
 			 * producer degrades to duped frames with a live frontend,
@@ -518,7 +531,7 @@ bool MTGS::MainLoop(bool flush_all)
 					 * registers are this frame's. The tag is not read past
 					 * here. */
 					mtgs_sync_regs();
-					if (flush_all)
+					if (flush_all || (mtgs_link_paced && mtgs_link_presented))
 					{
 						/* A drain: kept for the next retro_run, not
 						 * presented. See MTGSOwner.h. */
@@ -531,8 +544,15 @@ bool MTGS::MainLoop(bool flush_all)
 						break;
 					}
 					/* retro_run's frame. The EE waits behind it at the
-					 * frame gate for the next retro_run's input. */
-					s_gate_owed         = 1;
+					 * frame gate for the next retro_run's input, unless
+					 * the link paces it. */
+					if (mtgs_link_paced)
+					{
+						mtgs_link_presented  = 1;
+						mtgs_pending.pending = 0;
+					}
+					else
+						s_gate_owed = 1;
 					mtgs_vsync_drained  = 0;
 					mtgs_presented_mark = audio_mark;
 					consumed += sizeof(PacketTagType);
@@ -722,6 +742,17 @@ void MTGS::WaitForClose()
 	 * until CloseGS(), and a WaitGS in between pumps the ring itself
 	 * (see WaitGS). */
 	s_thread = 0;
+}
+
+int mtgs_ring_empty(void)
+{
+	return !s_RingOk || retro_spsc_read_avail(&s_Ring) < sizeof(PacketTagType);
+}
+
+void mtgs_wake_consumer(void)
+{
+	if (MTGS::IsOpen())
+		work_eventcount_notify(&MTGS::s_sem_event);
 }
 
 /* The frontend's thread, first thing in every retro_run. s_thread is

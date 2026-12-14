@@ -37,11 +37,12 @@
  *     announces it; UTD (intr1) and AckRcvd/AckMiss close the transmit, with
  *     the ack code in ack_status bits 31:28.
  *
- * The cable is the frontend's link bus (RETRO_ENVIRONMENT_GET_LINK_INTERFACE).
- * Each console is a node on it, the bus index is the physical ID, and the
- * highest ID is root, which is what a chain of consoles resolves to. What
- * crosses is bus resets, link-layer state and packets, stamped on the IOP's
- * clock, so both ends see the same bus at the same emulated moment.
+ * The cable is port 0 on the frontend's link bus (LinkBus.h), protocol
+ * "ps2-ilink-1394". Each console is a node on it, the bus index is the
+ * physical ID, and the highest ID is root, which is what a chain of consoles
+ * resolves to. What crosses is bus resets, link-layer state and packets,
+ * stamped on the IOP's clock and taken at their landing tick, so every end
+ * sees the same bus at the same emulated moment.
  *
  * The ack a receiver would return is decided at the sender: every node on
  * this bus is this same controller configured the same way, and the rule the
@@ -64,9 +65,7 @@
 #include "R3000A.h"
 #include "R5900.h"
 #include "SaveState.h"
-#include "VMManager.h"
-
-#include <rthreads/rthreads.h>
+#include "LinkBus.h"
 
 #include "FW.h"
 
@@ -183,9 +182,9 @@ static void il_dump(const char* what, const u32* q, unsigned n, u64 tick)
 
 /* ---- timing, in IOP cycles (36.864 MHz) ---- */
 
-/* The cable's clock is the IOP's nominal one. Fixed rather than PSXCLK, which
- * can move at run time: a rate is stated once, at attach. */
-#define FW_IOP_HZ         36864000u
+/* The cable's clock is the IOP's nominal one (LINK_IOP_HZ). Fixed rather than
+ * PSXCLK, which can move at run time: a rate is stated once, at attach. */
+#define FW_IOP_HZ         LINK_IOP_HZ
 
 /* How long a packet occupies the wire, and the gap from a bus reset to the
  * end of its self-ID phase. Both are far below anything a driver times out
@@ -194,38 +193,10 @@ static void il_dump(const char* what, const u32* q, unsigned n, u64 tick)
 #define FW_SELFID_CYCLES  2048
 /* How far ahead of itself each console promises not to originate anything,
  * which is the longest a packet can take to cross. Half a millisecond keeps a
- * request and its response well inside the default 100 ms split timeout. */
+ * request and its response well inside the default 100 ms split timeout.
+ * Each advance asks for half of it, so consoles a little apart on the cable
+ * all run at once instead of taking turns. */
 #define FW_AHEAD_LINKED   (FW_IOP_HZ / 2000)
-/* How often the cable meets the other consoles: HALF the promise, and the
- * half is the point.
- *
- * A console is granted its next stretch once every other console's promise
- * reaches the end of it. When the stretch asked for is as long as the promise,
- * that only holds for a console standing at or behind every other -- and no
- * two consoles stand at the same tick, since each meets the cable wherever its
- * own IOP happened to notice the event. So exactly one console could run at a
- * time: it ran its half millisecond while the rest waited for it, then the
- * next one did. Three consoles took strict turns, which made three PS2s cost
- * the host what three run end to end cost, and on Gran Turismo 3's
- * three-screen Broadcast that was not always real time: unthrottled, the three
- * averaged 100 fps and fell to 42 in the menus, with the time each spent NOT
- * parked on the bus adding up to one console's worth (57% + 20% + 20%). Every
- * second under 60 is a hole in the sound of all three.
- *
- * Asking for half the promise leaves the other half as slack: a console is
- * granted at once while the others are no more than a stretch behind it, so
- * they all run together and only one that is genuinely ahead waits. Same
- * three consoles, same script: 162 fps on average and never under 126. The
- * promise is unchanged, so nothing crosses the wire any later than it did. */
-#define FW_GRAIN_LINKED   (FW_AHEAD_LINKED / 2)
-/* With nobody on the bus the only thing to learn is that somebody arrived. */
-#define FW_GRAIN_ALONE    (FW_IOP_HZ / 60)
-/* The two in force, in IOP ticks. LRPS2_ILINK_AHEAD_US=<microseconds> sets the
- * promise for an experiment (the stretch stays half of it), read when the cable
- * is attached: a wider promise lets cabled consoles drift further apart before
- * one waits, and every packet crosses that much later. */
-static u64 fw_ahead_linked = FW_AHEAD_LINKED;
-static u64 fw_grain_linked = FW_GRAIN_LINKED;
 
 /* The 1394 cycle timer runs at 24.576 MHz, two thirds of the IOP clock. */
 #define CYC_OFFSETS       3072u
@@ -341,12 +312,6 @@ static struct
 	bool id_valid;
 	bool tx_busy;
 
-	/* A monotonic clock accumulated from psxRegs.cycle, which is 32 bits,
-	 * wraps and jumps at a state load; only forward steps are taken. */
-	u32 last_raw;
-	bool have_raw;
-	u64 now;
-
 	/* The cycle timer is (clock * 2/3 + base), so a write sets it. */
 	s64 cyc_base;
 	u64 next_second;
@@ -358,19 +323,14 @@ static struct
 } fw;
 
 /* The cable. Held apart from `fw` because it outlives a VM: attach and detach
- * follow the content, FWopen and FWclose follow the machine. */
+ * follow the content, FWopen and FWclose follow the machine. Where the port
+ * stands on the bus is LinkBus's. */
 static struct
 {
-	const struct retro_link_interface* link;
-	retro_link_port_t* handle;
 	bool attached;
 
 	int self;          /* this console's index on the bus, -1 if none   */
 	unsigned peers;    /* consoles on the bus, this one included         */
-
-	u64 safe;          /* the commit horizon last published             */
-	u64 next_rv;       /* when the cable next meets the other consoles  */
-	u64 last_stamp;
 
 	/* What the other consoles have said about their link layers. Indexed
 	 * by bus index; only a two-console cable is expected, but a chain costs
@@ -378,42 +338,18 @@ static struct
 	u8 peer_flags[64];
 	bool peer_heard[64];
 	bool announced;
-
-	/* Lining this console's frames up with the others' (FWvsync): where the
-	 * bus last anchored this console, whether a frame still has to be lined
-	 * up to that anchor, the skip that does it, and the frame as measured. */
-	bool anchored;
-	bool align;
-	u64 anchor;
-	u64 skip;
-	u64 last_vsync;
-	u64 period;
-	u64 frames;
+	/* The bus advance this console last said where it stands after. */
+	u32 seen_advance;
 
 	u64 sent, received;
 } cable;
 
-/* LRPS2_ILINK_ALIGN=0 measures and logs a console's frame on the cable without
- * moving it: the control leg for FWvsync. Read when the cable is attached. */
-static bool fw_align = true;
-static bool fw_phase_log = false;
-
 /* ---- clock ---- */
 
+/* The IOP's clock, which is the cable's: one count for every link port. */
 static u64 fw_clock(void)
 {
-	u32 raw = psxRegs.cycle;
-	if (!fw.have_raw)
-	{
-		fw.have_raw = true;
-		fw.last_raw = raw;
-		return fw.now;
-	}
-	s32 delta = (s32)(raw - fw.last_raw);
-	fw.last_raw = raw;
-	if (delta > 0)
-		fw.now += (u32)delta;
-	return fw.now;
+	return LinkClock();
 }
 
 static u64 fw_cycle_ticks(void)
@@ -587,12 +523,6 @@ static void cable_send(u64 tick, const u32* words, unsigned nwords)
 
 	if (!cable.attached || cable.peers < 2)
 		return;
-	if (tick < cable.safe)
-		tick = cable.safe;
-	if (tick < cable.last_stamp)
-		tick = cable.last_stamp;
-	cable.last_stamp = tick;
-
 	for (i = 0; i < nwords; i++)
 	{
 		buf[i * 4 + 0] = (u8)(words[i]);
@@ -600,7 +530,8 @@ static void cable_send(u64 tick, const u32* words, unsigned nwords)
 		buf[i * 4 + 2] = (u8)(words[i] >> 16);
 		buf[i * 4 + 3] = (u8)(words[i] >> 24);
 	}
-	cable.link->send_msg(cable.handle, tick, RETRO_LINK_BROADCAST, buf, nwords * 4);
+	/* Stamped no earlier than the promise already published (LinkSend). */
+	LinkSend(LINK_PORT_ILINK, tick, buf, nwords * 4);
 	cable.sent++;
 }
 
@@ -620,44 +551,43 @@ static void cable_announce(void)
 }
 
 /* A bus reset every node takes at the same emulated tick: stamped for this
- * console's commit horizon, which is the earliest any peer can still be
- * told about, and taken here at that same tick. */
+ * console's promise, which is the earliest any peer can still be told
+ * about, and taken here at that same tick. */
 static void fw_initiate_bus_reset(void)
 {
 	u64 at = fw_clock();
 	if (cable.attached && cable.peers >= 2)
 	{
 		u32 w[1] = {MSG_RESET};
-		at = cable.safe > at ? cable.safe : at;
-		if (at < cable.last_stamp)
-			at = cable.last_stamp;
+		at = LinkStampFloor(LINK_PORT_ILINK);
 		cable_send(at, w, 1);
 	}
 	fw_queue(at, EV_BUS_RESET);
 	fw_schedule();
 }
 
-static void cable_refresh_peers(void)
+/* The bus as the last advance left it. A change of membership resets the
+ * bus, at every end. */
+static void cable_sync(void)
 {
 	unsigned count = 0;
-	unsigned was = cable.peers;
 	int self;
+	unsigned peers;
 
 	if (!cable.attached)
 		return;
-	self = cable.link->peers(cable.handle, &count);
+	self = LinkMembership(LINK_PORT_ILINK, &count);
 	if (self < 0 || count < 2)
 	{
-		cable.self = -1;
-		cable.peers = 0;
+		self = -1;
+		peers = 0;
 	}
 	else
-	{
-		cable.self = self;
-		cable.peers = count > 64 ? 64 : count;
-	}
-	if (cable.peers == was)
+		peers = count > 64 ? 64 : count;
+	if (peers == cable.peers && self == cable.self)
 		return;
+	cable.self = self;
+	cable.peers = peers;
 
 	memset(cable.peer_heard, 0, sizeof(cable.peer_heard));
 	memset(cable.peer_flags, 0, sizeof(cable.peer_flags));
@@ -667,25 +597,37 @@ static void cable_refresh_peers(void)
 			cable.peers >= 2 ? "" : " -- nothing on the other end");
 
 	/* Plugging a cable in or pulling it out resets the bus, at both ends. */
-	fw_queue(cable.safe > fw_clock() ? cable.safe : fw_clock(), EV_BUS_RESET);
+	{
+		const u64 now = fw_clock();
+		const u64 floor = LinkStampFloor(LINK_PORT_ILINK);
+		fw_queue(floor > now ? floor : now, EV_BUS_RESET);
+	}
 }
 
-static void cable_drain(void)
+/* Messages from the cable whose landing tick has come, as events at that
+ * tick. They wait in LinkBus's queue until then, and there while the event
+ * queue is full: back-pressure, not loss. */
+static void cable_take(u64 now)
 {
-	u8 buf[4 * (FW_MAX_QUADS + 4)];
+	static std::vector<u8> buf;
 	u32 w[FW_MAX_QUADS + 4];
 	u64 tick;
 	unsigned from;
-	size_t len;
 
+	if (!cable.attached)
+		return;
 	for (;;)
 	{
 		unsigned n, i;
+		size_t len;
 		if (fw.nev >= FW_EVENTS - 4)
-			break; /* leave it on the bus: back-pressure, not loss */
-		len = sizeof(buf);
-		if (!cable.link->recv_msg(cable.handle, &tick, &from, buf, &len))
 			break;
+		if (!LinkPeekIn(LINK_PORT_ILINK, &tick) || tick > now)
+			break;
+		LinkTakeIn(LINK_PORT_ILINK, &tick, &from, &buf);
+		len = buf.size();
+		if (len > sizeof(w))
+			len = sizeof(w);
 		n = (unsigned)(len / 4);
 		for (i = 0; i < n; i++)
 			w[i] = (u32)buf[i * 4] | (u32)buf[i * 4 + 1] << 8 | (u32)buf[i * 4 + 2] << 16 | (u32)buf[i * 4 + 3] << 24;
@@ -1063,10 +1005,31 @@ static void fw_apply(const fw_event* e)
 	}
 }
 
+/* Keep saying where this link layer stands until every other console has
+ * answered, once after each advance: a console that joins the cable hears
+ * nothing sent before it joined. */
+static void cable_announce_if_deaf(void)
+{
+	bool deaf;
+	unsigned i;
+	if (!cable.attached || cable.peers < 2 || cable.seen_advance == LinkAdvances())
+		return;
+	cable.seen_advance = LinkAdvances();
+	deaf = !cable.announced;
+	for (i = 0; i < cable.peers; i++)
+		if ((int)i != cable.self && !cable.peer_heard[i])
+			deaf = true;
+	if (deaf)
+		cable_announce();
+}
+
 /* Everything whose moment has come, oldest first, ties by arrival. */
 static void fw_release(void)
 {
 	u64 now = fw_clock();
+	cable_sync();
+	cable_announce_if_deaf();
+	cable_take(now);
 	for (;;)
 	{
 		unsigned i, best = FW_EVENTS;
@@ -1095,178 +1058,7 @@ static void fw_release(void)
 	fw_schedule();
 }
 
-/* ---- the rendezvous ----
- *
- * advance() blocks until the other consoles have published far enough, and
- * nothing can wake it early but a message or a change of cable: there is no
- * timeout, by design. A console waiting on a peer the frontend has stopped
- * running would therefore sit in it for as long as the peer stays stopped,
- * and a pause asked of this console meanwhile -- which every save and load
- * starts with -- would wait on it in turn.
- *
- * So the EE never calls advance() itself. A helper thread does, and the EE
- * waits for the helper's answer while watching for a pause. If one comes,
- * the IOP gives up the rest of its slice and the EE leaves its loop at the
- * next block boundary: the machine stops where it stands, at a point a save
- * state can be taken from, and emulated time has not moved past what the
- * cable granted. The request stays with the helper, and the EE picks the
- * answer up when it runs again. */
-static struct
-{
-	sthread_t* thread;
-	slock_t* lock;
-	scond_t* cond;
-	bool quit;
-	bool posted;       /* a request is waiting for the helper        */
-	bool done;         /* the helper's answer is waiting for the EE  */
-	bool pending;      /* a request is out and not yet collected     */
-	u64 now, safe, request, grain;
-	u64 skip;          /* the skip this request carries (FWvsync)    */
-	uint64_t grant;
-	uint32_t wake;
-} rv;
-
-/* The controller's clock jumps `d` ticks on, and everything this console keeps
- * for itself goes with it -- the cycle timer, the cycle-second, its own
- * transmit, self-ID and split timeouts -- so the game sees no step at all.
- * What came from the cable stays where the cable put it. The one thing that
- * moves is where this console's frames fall on the cable's clock. */
-static void fw_skip(u64 d)
-{
-	const u64 before = fw_clock();
-	unsigned i;
-	fw.now = before + d;
-	fw.cyc_base += (s64)(before * 2 / 3) - (s64)(fw.now * 2 / 3);
-	if (fw.next_second != (u64)-1)
-		fw.next_second += d;
-	for (i = 0; i < fw.nev; i++)
-		if (fw.ev[i].type == EV_SELF_ID || fw.ev[i].type == EV_TX_DONE ||
-		    fw.ev[i].type == EV_PHT_TIMEOUT)
-			fw.ev[i].tick += d;
-	if (cable.last_vsync)
-		cable.last_vsync += d;
-}
-
-static void rv_thread(void*)
-{
-	slock_lock(rv.lock);
-	for (;;)
-	{
-		u64 now, safe, request;
-		uint32_t wake = RETRO_LINK_WAKE_NONE;
-		uint64_t grant;
-
-		while (!rv.posted && !rv.quit)
-			scond_wait(rv.cond, rv.lock);
-		if (rv.quit)
-			break;
-		rv.posted = false;
-		now = rv.now;
-		safe = rv.safe;
-		request = rv.request;
-		slock_unlock(rv.lock);
-
-		grant = cable.link->advance(cable.handle, now, safe, request, &wake);
-
-		slock_lock(rv.lock);
-		rv.grant = grant;
-		rv.wake = wake;
-		rv.done = true;
-		scond_broadcast(rv.cond);
-	}
-	slock_unlock(rv.lock);
-}
-
-/* True once the cable has granted this console its next stretch; false if a
- * pause arrived first, in which case nothing here has changed. */
-static bool cable_rendezvous(void)
-{
-	if (!rv.pending)
-	{
-		u64 now = fw_clock();
-		u64 grain = cable.peers >= 2 ? fw_grain_linked : FW_GRAIN_ALONE;
-		u64 ahead = cable.peers >= 2 ? fw_ahead_linked : FW_GRAIN_ALONE;
-		/* A skip (FWvsync) is asked for as part of the stretch: the console
-		 * may only pass ticks the cable has granted it. */
-		u64 skip = cable.peers >= 2 ? cable.skip : 0;
-
-		/* Published before anything is read: a peer parked on this
-		 * console's horizon cannot move until it has been told the horizon
-		 * moved. The horizon reaches further than the stretch asked for
-		 * below; see FW_GRAIN_LINKED. */
-		if (now + skip + ahead > cable.safe)
-			cable.safe = now + skip + ahead;
-		slock_lock(rv.lock);
-		rv.now = now;
-		rv.safe = cable.safe;
-		rv.request = now + skip + grain;
-		rv.grain = grain;
-		rv.skip = skip;
-		rv.done = false;
-		rv.posted = true;
-		scond_broadcast(rv.cond);
-		slock_unlock(rv.lock);
-		rv.pending = true;
-	}
-
-	slock_lock(rv.lock);
-	while (!rv.done)
-	{
-		if (VMManager::Internal::IsExecutionInterrupted())
-		{
-			slock_unlock(rv.lock);
-			return false;
-		}
-		/* The wait is a wall-clock one only in how often it looks for a
-		 * pause; what the machine does depends on the grant alone. */
-		scond_wait_timeout(rv.cond, rv.lock, 1000);
-	}
-	rv.done = false;
-	slock_unlock(rv.lock);
-	rv.pending = false;
-	if (rv.skip)
-	{
-		fw_skip(rv.skip);
-		cable.skip = 0;
-	}
-
-	{
-		/* The bus re-anchors a console at the first call it makes after the
-		 * wire changed, and the peer count changes with it: when a console
-		 * joins a live wire everybody on it is re-anchored, and only the
-		 * newcomer is told TOPOLOGY. So a changed count or a TOPOLOGY wake
-		 * means this call is where the bus now measures this console from.
-		 * Getting it wrong by a stretch costs a little alignment, nothing
-		 * else. */
-		const unsigned before = cable.peers;
-		cable_refresh_peers();
-		if (cable.peers < 2)
-			cable.anchored = false;
-		else if (!cable.anchored || cable.peers != before || (rv.wake & RETRO_LINK_WAKE_TOPOLOGY))
-		{
-			cable.anchored = true;
-			cable.anchor = rv.now;
-			cable.align = true;
-			cable.skip = 0;
-		}
-	}
-	if (cable.peers >= 2)
-	{
-		/* Keep saying where this link layer stands until every other console
-		 * has answered: the bus drops a message for a peer that has not yet
-		 * published its own position, and both re-anchor when a cable goes in. */
-		bool deaf = !cable.announced;
-		unsigned i;
-		for (i = 0; i < cable.peers; i++)
-			if ((int)i != cable.self && !cable.peer_heard[i])
-				deaf = true;
-		if (deaf)
-			cable_announce();
-	}
-	cable_drain();
-	cable.next_rv = rv.now + rv.skip + rv.grain;
-	return true;
-}
+/* ---- the cable's event ---- */
 
 static void fw_schedule(void)
 {
@@ -1278,8 +1070,14 @@ static void fw_schedule(void)
 	for (i = 0; i < fw.nev; i++)
 		if (fw.ev[i].tick < next)
 			next = fw.ev[i].tick;
-	if (cable.attached && cable.next_rv < next)
-		next = cable.next_rv;
+	if (cable.attached)
+	{
+		u64 t = LinkDeadline();
+		if (t < next)
+			next = t;
+		if (LinkPeekIn(LINK_PORT_ILINK, &t) && t < next)
+			next = t;
+	}
 	if ((FW_REG(R_CTRL0) & CTRL0_CYCTMREN) && fw.next_second < next)
 		next = fw.next_second;
 	if (next == (u64)-1)
@@ -1297,19 +1095,20 @@ static void fw_schedule(void)
 	PSX_INT(IopEvt_FW, (s32)delta);
 }
 
+/* After any advance, from this event or the Ethernet cable's: what came in
+ * may be due before the event that is armed. */
+static void fw_link_hook(void)
+{
+	fw_schedule();
+}
+
 void fwInterrupt(void)
 {
-	if (cable.attached && fw_clock() >= cable.next_rv && !cable_rendezvous())
+	/* The bus first: grants renewed, or the span over, in which case the
+	 * VM pauses here and this event comes back when it runs again. */
+	if (cable.attached && !LinkPoll())
 	{
-		/* A pause is waiting and the cable has not answered. Stop here: the
-		 * IOP hands the rest of its slice back (the cycles are accounted for
-		 * when it next runs) and the EE leaves its loop once this event test
-		 * is over. This event comes straight back when the machine runs
-		 * again, and collects the answer then. */
-		psxRegs.iopBreak += psxRegs.iopCycleEE;
-		psxRegs.iopCycleEE = 0;
-		Cpu->ExitExecution();
-		PSX_INT(IopEvt_FW, 1);
+		fw_schedule();
 		return;
 	}
 	fw_release();
@@ -1397,12 +1196,10 @@ static void fw_phy_access(u32 value)
 
 static void fw_reset_state(void)
 {
-	/* Everything but the clock: the cable's timeline only goes forward, and a
+	/* The clock is LinkBus's: the cable's timeline only goes forward, and a
 	 * reset (or a state from before the controller was saved) is not time
-	 * going back. It counts on from wherever psxRegs.cycle now stands. */
-	const u64 now = fw.now;
+	 * going back. */
 	memset(&fw, 0, sizeof(fw));
-	fw.now = now;
 	/* The PHY ran its own bus reset at power on, so the node already has an
 	 * ID -- the only one on a bus of one -- and says so in bit 0. Sony's
 	 * driver waits for that bit before it goes any further. */
@@ -1428,9 +1225,6 @@ static void fw_reset_state(void)
 void FWopen(void)
 {
 	fw_reset_state();
-	cable.next_rv = 0;
-	cable.safe = 0;
-	cable.last_stamp = 0;
 	if (cable.attached)
 		fw_schedule();
 }
@@ -1438,64 +1232,18 @@ void FWopen(void)
 /* A console that has joined the cable meets it from then on, whether or not
  * its game ever starts an i.LINK driver.
  *
- * The frontend holds every other console on the wire at the moment a newcomer
- * joined until the newcomer first says where it stands, and this console says
- * so only from the cable event. FWopen arms that event, and then the boot's
- * psxReset wipes psxRegs, every pending IOP event with it, so nothing armed it
- * again until the game's driver first wrote a controller register. Time
- * Crisis II does that about 19 s after power-on: a console already playing
- * sat parked at 10 fps all that time, and one whose partner never starts a
- * driver at all (the BIOS browser, a game without i.LINK) stayed parked. */
+ * The cable's event is what renews the console's grants and ends its span
+ * (LinkPoll). FWopen arms it, and then the boot's psxReset wipes psxRegs,
+ * every pending IOP event with it, so it is armed again here: without it a
+ * console would run past its grant until the game's driver first wrote a
+ * controller register, which Time Crisis II does about 19 s after power-on,
+ * and the BIOS browser or a game without i.LINK never does. */
 void FWiopReset(void)
 {
+	/* psxRegs.cycle starts again: the clock counts on from it. */
+	LinkClockRebase();
 	if (cable.attached)
 		fw_schedule();
-}
-
-/* Cabled consoles start their frames at the same moment of the cable's clock.
- *
- * They may drift only a stretch apart (FW_GRAIN_LINKED) before one waits, and
- * a PS2 does a frame's work in a burst: the game runs its frame after vsync
- * and spins out the rest, and the spin costs the host almost nothing. Two
- * consoles switched on at different moments have their vsyncs anywhere
- * against each other, so one's burst lands while the other is spinning, the
- * spinner runs to the edge of the stretch and waits, and then the other way
- * round: the bursts take turns. Time Crisis II's second area does about 15 ms
- * of work a frame on each, and taking turns that is 30 ms a frame -- both at
- * 36 fps with a third of every second parked, where either alone keeps up.
- * Widening the stretch to 4 ms brought them to 53 fps and proved the cause,
- * but every packet then crosses 8 ms late.
- *
- * So after every anchor (cable_rendezvous) the console measures where its
- * next frame starts against the anchor and skips the controller's clock on
- * by the rest of a frame (fw_skip): its vsyncs then fall on whole frames from
- * the anchor, the other consoles' do too, and the anchors mean the same
- * instant. The skip is at most a frame, once per cable change, and is
- * granted like any other stretch. */
-void FWvsync(void)
-{
-	u64 now, phase;
-	if (!cable.attached)
-		return;
-	now = fw_clock();
-	if (cable.last_vsync && now > cable.last_vsync)
-		cable.period = now - cable.last_vsync;
-	cable.last_vsync = now;
-	/* LRPS2_ILINK_PHASE=1: every 600 frames, where they fall against the
-	 * anchor, which is how a line-up is checked across consoles. */
-	if (fw_phase_log && cable.anchored && cable.period && ++cable.frames % 600 == 0 && log_cb)
-		log_cb(RETRO_LOG_WARN, "i.LINK: frame %llu at %llu of %llu from the anchor\n",
-			(unsigned long long)cable.frames, (unsigned long long)((now - cable.anchor) % cable.period),
-			(unsigned long long)cable.period);
-	if (!cable.align || !cable.period || cable.peers < 2 || now < cable.anchor)
-		return;
-	cable.align = false;
-	phase = (now - cable.anchor) % cable.period;
-	cable.skip = fw_align && phase ? cable.period - phase : 0;
-	if (log_cb)
-		log_cb(RETRO_LOG_WARN, "i.LINK: frames start %llu ticks into the cable's %llu; %s\n",
-			(unsigned long long)phase, (unsigned long long)cable.period,
-			!phase ? "already lined up" : fw_align ? "skipping the rest" : "left there (LRPS2_ILINK_ALIGN=0)");
 }
 
 void FWclose(void)
@@ -1755,72 +1503,32 @@ void FWwrite8(u32 addr, u8 value)
 
 /* ---- attach and detach ---- */
 
-void FWlinkAttach(const struct retro_link_interface* link, unsigned port)
+void FWlinkAttach(void)
 {
-	if (cable.attached || !link)
+	if (cable.attached)
 		return;
-	{
-		const char* us = getenv("LRPS2_ILINK_AHEAD_US");
-		const long v = us ? strtol(us, NULL, 10) : 0;
-		fw_ahead_linked = v > 0 ? (u64)FW_IOP_HZ * (u64)v / 1000000u : FW_AHEAD_LINKED;
-		fw_grain_linked = fw_ahead_linked / 2;
-		if (v > 0 && log_cb)
-			log_cb(RETRO_LOG_WARN, "i.LINK: promise %ld us, stretch %ld us (LRPS2_ILINK_AHEAD_US)\n", v, v / 2);
-		us = getenv("LRPS2_ILINK_ALIGN");
-		fw_align = !(us && us[0] == '0');
-		us = getenv("LRPS2_ILINK_PHASE");
-		fw_phase_log = us && us[0] == '1';
-	}
-	cable.handle = link->attach(port, FW_PROTOCOL, FW_IOP_HZ);
-	if (!cable.handle)
-	{
-		if (log_cb)
-			log_cb(RETRO_LOG_WARN, "i.LINK: the frontend refused a link on port %u\n", port);
+	if (!LinkAttach(LINK_PORT_ILINK, FW_AHEAD_LINKED))
 		return;
-	}
-	cable.link = link;
-	if (!rv.lock)
-	{
-		rv.lock = slock_new();
-		rv.cond = scond_new();
-	}
-	rv.quit = rv.posted = rv.done = rv.pending = false;
-	rv.thread = sthread_create(rv_thread, NULL);
+	LinkSetHook(LINK_PORT_ILINK, fw_link_hook);
 	cable.attached = true;
 	cable.self = -1;
 	cable.peers = 0;
-	cable.safe = 0;
-	cable.next_rv = 0;
-	cable.last_stamp = 0;
 	cable.announced = false;
+	cable.seen_advance = LinkAdvances();
 	memset(cable.peer_heard, 0, sizeof(cable.peer_heard));
-	cable.anchored = cable.align = false;
-	cable.anchor = cable.skip = cable.last_vsync = cable.period = cable.frames = 0;
+	memset(cable.peer_flags, 0, sizeof(cable.peer_flags));
+	cable.sent = cable.received = 0;
 	if (log_cb)
-		log_cb(RETRO_LOG_INFO, "i.LINK: cable attached to port %u\n", port);
+		log_cb(RETRO_LOG_INFO, "i.LINK: cable attached to port %u\n", (unsigned)LINK_PORT_ILINK);
 }
 
-/* Called from the frontend's thread, possibly while the EE is inside a bus
- * call: that call returns once the port is gone, and the handle and the
- * interface are left as they are, since a frontend never reuses a handle and
- * its interface outlives the core. */
+/* retro_unload_game, with the EE paused. */
 void FWlinkDetach(void)
 {
 	if (!cable.attached)
 		return;
 	cable.attached = false;
-	/* Leaving the bus is also what returns a helper parked in advance(). */
-	cable.link->detach(cable.handle);
-	if (rv.thread)
-	{
-		slock_lock(rv.lock);
-		rv.quit = true;
-		scond_broadcast(rv.cond);
-		slock_unlock(rv.lock);
-		sthread_join(rv.thread);
-		rv.thread = NULL;
-	}
-	rv.pending = false;
+	LinkDetach(LINK_PORT_ILINK);
 	if (log_cb)
 		log_cb(RETRO_LOG_INFO, "i.LINK: cable detached (%llu sent, %llu received)\n",
 			(unsigned long long)cable.sent, (unsigned long long)cable.received);
@@ -1828,28 +1536,25 @@ void FWlinkDetach(void)
 
 /* Two consoles in one frontend usually read the same NVRAM, and so the same
  * i.LINK ID -- which is the EUI-64 a socket addresses its peer by. A console
- * on a cable salts it with the handle the frontend gave it, which is distinct
- * for every console on the bus. Zero when there is no cable. */
+ * on a cable salts it with its number on the link (LinkConsole), so the ID is
+ * the same on every run and every host, and distinct for every console given
+ * a number of its own. Zero when there is no cable. */
 u32 FWlinkIdSalt(void)
 {
-	uintptr_t h = (uintptr_t)cable.handle;
-	u32 s;
 	if (!cable.attached)
 		return 0;
-	s = (u32)(h ^ (h >> 32));
-	s = s * 2654435761u;
-	return s ? s : 1;
+	/* Never zero: the number is 1 to 16. */
+	return LinkConsole() * 2654435761u;
 }
 
 /* ---- save states ----
  *
  * The controller is saved with the machine, so that a state puts the
- * controller back as the driver in the restored RAM left it. The cable is
- * not: it is the present, shared with other consoles, and its clock only ever
- * goes forward -- the bus may never see a console step back. So what is kept
- * of time is relative: pending events are saved as distances from now and
- * come back as the same distances from the moment of the load, and the cycle
- * timer as the value it showed. */
+ * controller back as the driver in the restored RAM left it. Pending events
+ * are saved as distances from now and come back as the same distances from
+ * the clock the load restored (linkFreeze, saved before this), and the cycle
+ * timer as the value it showed. What the cable knows of the other consoles
+ * follows in a block of its own, "iLinkCable". */
 
 #define FW_STATE_VERSION 1
 
@@ -1879,6 +1584,53 @@ static void fw_freeze_fifo(SaveStateBase* st, fw_fifo& f)
 	}
 }
 
+/* The cable as this console last saw it: the membership the driver was
+ * told, what each peer said of its link layer, and whether this console has
+ * said where it stands. Optional on a load: without it the cable starts as
+ * it does at attach, and announces itself again. */
+#define FW_CABLE_STATE_VERSION 1
+
+static bool fwCableFreeze(SaveStateBase* s)
+{
+	u32 version = FW_CABLE_STATE_VERSION;
+	s32 self = cable.self;
+	u32 peers = cable.peers;
+	u32 since = LinkAdvances() - cable.seen_advance;
+	u8 announced = cable.announced ? 1 : 0;
+
+	if (SaveState_IsLoading(s) && !SaveState_PeekTag(s, "iLinkCable"))
+	{
+		cable.self = -1;
+		cable.peers = 0;
+		cable.announced = false;
+		memset(cable.peer_heard, 0, sizeof(cable.peer_heard));
+		memset(cable.peer_flags, 0, sizeof(cable.peer_flags));
+		return SaveState_IsOkay(s);
+	}
+	if (!SaveState_FreezeTag(s, "iLinkCable"))
+		return false;
+	SaveState_Freeze(s, version);
+	if (SaveState_IsLoading(s) && version != FW_CABLE_STATE_VERSION)
+	{
+		s->error = true;
+		return false;
+	}
+	SaveState_Freeze(s, self);
+	SaveState_Freeze(s, peers);
+	SaveState_Freeze(s, since);
+	SaveState_Freeze(s, announced);
+	SaveState_Freeze(s, cable.peer_flags);
+	SaveState_Freeze(s, cable.peer_heard);
+	if (SaveState_IsLoading(s))
+	{
+		cable.self = self;
+		cable.peers = peers > 64 ? 64 : peers;
+		cable.seen_advance = LinkAdvances() - since;
+		cable.announced = announced != 0;
+	}
+	return SaveState_IsOkay(s);
+}
+
 bool fwFreeze(SaveStateBase* s)
 {
 	u32 version = FW_STATE_VERSION;
@@ -1900,7 +1652,7 @@ bool fwFreeze(SaveStateBase* s)
 	 * clock last read: count on from it rather than take the jump between
 	 * them as time passing. */
 	if (SaveState_IsLoading(s))
-		fw.have_raw = false;
+		LinkClockRebase();
 	now = fw_clock();
 	cycle_ticks = fw_cycle_ticks();
 
@@ -1966,7 +1718,10 @@ bool fwFreeze(SaveStateBase* s)
 		fw.tx_busy = (flags & 4) != 0;
 		fw.cyc_base = (s64)cycle_ticks - (s64)(now * 2 / 3);
 		fw.next_second = (FW_REG(R_CTRL0) & CTRL0_CYCTMREN) ? fw_next_second() : (u64)-1;
-		fw_schedule();
 	}
+	if (!fwCableFreeze(s))
+		return false;
+	if (SaveState_IsLoading(s))
+		fw_schedule();
 	return SaveState_IsOkay(s);
 }

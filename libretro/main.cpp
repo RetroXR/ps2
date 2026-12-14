@@ -29,6 +29,7 @@
 #include "../pcsx2/ps2/BiosTools.h"
 #include "../pcsx2/CDVD/CDVD.h"
 #include "../pcsx2/FW.h"
+#include "../pcsx2/LinkBus.h"
 #include "../pcsx2/DEV9/link_eth.h"
 #include "../pcsx2/USB/USB.h"
 #include "../pcsx2/USB/libretro-usb/cam-libretro.h"
@@ -157,11 +158,12 @@ struct BiosInfo
 static std::vector<BiosInfo> bios_info;
 static std::string setting_bios;
 
-/* The frontend's link bus, which is the i.LINK cable; NULL when it has none.
- * Looked up once in retro_init; joined per content, behind pcsx2_ilink. */
-static struct retro_link_interface s_link_iface;
-static const struct retro_link_interface* s_link_interface = NULL;
+/* The frontend's link bus (LinkBus.h): the handshake in retro_init, the
+ * i.LINK cable joined per content, behind pcsx2_ilink. */
 static bool s_option_ilink = true;
+/* pcsx2_link_console: this console's number on the link (LinkSetConsole). */
+static unsigned s_option_link_console = 1;
+static int link_run_break(void);
 static std::string setting_renderer;
 static int setting_upscale_multiplier          = 1;
 static int setting_half_pixel_offset           = 0;
@@ -571,6 +573,10 @@ static void check_variables(bool first_run)
 		var.key = "pcsx2_ilink";
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 			s_option_ilink = !strcmp(var.value, "enabled");
+
+		var.key = "pcsx2_link_console";
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+			s_option_link_console = (unsigned)strtoul(var.value, NULL, 10);
 
 		var.key = "pcsx2_fastcdvd";
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2010,6 +2016,10 @@ void retro_get_system_av_info(retro_system_av_info* info)
 	}
 
 	info->timing.fps         = (retro_get_region() == RETRO_REGION_NTSC) ? (60.0f / 1.001f) : 50.0f;
+	/* Paced by the link, a retro_run is LINK_SPAN ticks of the IOP's clock
+	 * whatever the video mode: a PAL game's frames are shown on that. */
+	if (LinkPaced())
+		info->timing.fps     = (double)LINK_IOP_HZ / (double)LINK_SPAN;
 	info->timing.sample_rate = 48000;
 }
 
@@ -2331,6 +2341,10 @@ static void cpu_thread_entry(VMBootParameters boot_params)
 
 					case VMState::Paused:
 					{
+						/* Paced by the link, the EE pauses itself at the
+						 * span's end, and retro_run waits for that. */
+						if (mtgs_link_paced)
+							mtgs_wake_consumer();
 						/* Park until the libretro thread transitions us out of
 						 * Paused.  Every waker stores the new state and then
 						 * notifies; registering before the re-check is what
@@ -2394,12 +2408,8 @@ void retro_init(void)
 
 	vu1Thread.Reset();
 
-	/* Link interface (libretro/RetroArch#19454). */
-	memset(&s_link_iface, 0, sizeof(s_link_iface));
-	s_link_interface = NULL;
-	s_link_iface.interface_version = RETRO_LINK_INTERFACE_VERSION;
-	if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &s_link_iface))
-		s_link_interface = &s_link_iface;
+	/* Link interface (RETRO_ENVIRONMENT_GET_LINK_INTERFACE, version 1). */
+	LinkInit(environ_cb);
 
 	if (setting_bios.empty())
 	{
@@ -2865,12 +2875,17 @@ bool retro_load_game(const struct retro_game_info* game)
 	cpu_thread_boot_params = boot_params;
 	/* On the bus before the machine runs, so the i.LINK ID the game reads at
 	 * boot already carries this console's salt. */
-	if (s_option_ilink && s_link_interface)
-		FWlinkAttach(s_link_interface, 0);
+	LinkSetConsole(s_option_link_console);
+	if (s_option_ilink)
+		FWlinkAttach();
 	/* The Ethernet cable likewise, and before the adapter is made: its MAC,
 	 * which the game reads from the adapter's EEPROM, is this console's own. */
-	if (setting_dev9_eth_link && s_link_interface)
-		ETHlinkAttach(s_link_interface, ETH_LINK_PORT);
+	if (setting_dev9_eth_link && LinkInterface())
+		ETHlinkAttach(LinkInterface(), ETH_LINK_PORT);
+	/* With a port attached retro_run covers a fixed span (link_run). */
+	mtgs_link_paced = LinkPaced();
+	mtgs_consumer_break = mtgs_link_paced ? link_run_break : NULL;
+	LinkSetWake(mtgs_wake_consumer);
 	cpu_thread = sthread_create_with_stack_size(cpu_thread_entry_trampoline, NULL,
 			VMManager::EMU_THREAD_STACK_SIZE);
 	/* The EE pins itself during Initialize; the handle is for pins made
@@ -2931,11 +2946,13 @@ static size_t s_unserialize_backup_size;
 
 void retro_unload_game(void)
 {
-	/* Off the bus before anything waits on the EE: a console parked on the
-	 * cable waiting for its peer would otherwise hold up the pause below for
-	 * as long as the peer stays away. */
+	/* Off the bus first. Paced by the link, the EE is paused at its span's
+	 * end between retro_runs, never waiting on a hand-over. */
 	FWlinkDetach();
 	ETHlinkDetach();
+	mtgs_link_paced = LinkPaced();
+	if (!mtgs_link_paced)
+		mtgs_consumer_break = NULL;
 
 	free(s_unserialize_backup);
 	s_unserialize_backup      = NULL;
@@ -3040,6 +3057,49 @@ static void update_av_info(void)
 	environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av_info);
 }
 
+/* Paced by the link: the EE has taken the resume this retro_run gave it
+ * and has stopped again, at the span's end. */
+static bool link_ee_stopped(void)
+{
+	return retro_atomic_load_acquire_int(&cpu_thread_resumes_taken)
+			== retro_atomic_load_acquire_int(&cpu_thread_resumes)
+		&& (VMState)retro_atomic_load_acquire_int(&cpu_thread_state) != VMState::Running;
+}
+
+static int link_run_break(void)
+{
+	return LinkRequested() || link_ee_stopped();
+}
+
+/* A retro_run paced by the link: LINK_SPAN ticks of emulated time, whatever
+ * the video does. The frame-start advance, then the EE runs on this frame's
+ * input while this thread drains the GS ring and answers the EE's
+ * hand-overs, until the EE pauses itself at the span's end; then the
+ * frame-end publish. The first vsync of the span is presented as it is
+ * consumed; with none, the last kept by a drain is, or the frame is a
+ * dupe. */
+static void link_run(void)
+{
+	mtgs_link_presented = 0;
+	LinkFrameStart();
+	pad_input_latch();
+	if ((VMState)retro_atomic_load_acquire_int(&cpu_thread_state) == VMState::Paused)
+		cpu_thread_resume();
+	else
+		mtgs_frame_gate_open();
+	for (;;)
+	{
+		LinkServe();
+		if (link_ee_stopped() && !LinkRequested() && mtgs_ring_empty())
+			break;
+		MTGS::MainLoop(false);
+	}
+	LinkFrameEnd();
+	if (!mtgs_link_presented && !mtgs_present_pending())
+		video_cb(NULL, 0, 0, 0);
+	audio_queue_upload(LinkAudioMark(), batch_cb);
+}
+
 void retro_run(void)
 {
 	bool updated = false;
@@ -3060,6 +3120,8 @@ void retro_run(void)
 	if (hw_interface_missing)
 	{
 		/* No renderer, and the EE stays parked: the frame is the last. */
+		LinkFrameStart();
+		LinkFrameEnd();
 		video_cb(NULL, 0, 0, 0);
 		return;
 	}
@@ -3073,6 +3135,12 @@ void retro_run(void)
 	 * Otherwise the EE runs a frame on the input polled above - resumed
 	 * if it is paused, let through the frame gate if it waits there -
 	 * and this waits for the vsync that ends it. */
+	if (mtgs_link_paced)
+	{
+		link_run();
+		return;
+	}
+
 	if (mtgs_present_pending())
 	{
 		audio_queue_upload(mtgs_pending.audio_mark, batch_cb);

@@ -54,6 +54,9 @@ struct gs_state_ops
 	GSTexture* (*lookup_palette_source)(GSState* gs, u32 CBP, u32 CPSM, u32 CBW, GSVector2i* offset, float* scale, const GSVector2i* size);
 	GSTexture* (*get_output)(GSState* gs, int i, float* scale, int* y_offset);
 	GSTexture* (*get_feedback_output)(GSState* gs, float* scale);
+	/* Finish every draw already flushed into local memory: the software
+	 * renderer's threads may still be writing it. */
+	void       (*sync_local_mem)(GSState* gs);
 };
 
 class GSState : public GSAlignedClass<32>
@@ -548,6 +551,7 @@ public:
 		if (m_ops && m_ops->purge_texture_cache) m_ops->purge_texture_cache(this, sources, targets, hash_cache);
 	}
 	void ReadbackTextureCache() { if (m_ops && m_ops->readback_texture_cache) m_ops->readback_texture_cache(this); }
+	void SyncLocalMem() { if (m_ops && m_ops->sync_local_mem) m_ops->sync_local_mem(this); }
 	void InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r)
 	{
 		if (m_ops && m_ops->invalidate_video_mem) m_ops->invalidate_video_mem(this, &BITBLTBUF, &r);

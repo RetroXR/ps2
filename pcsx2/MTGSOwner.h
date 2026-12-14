@@ -95,6 +95,23 @@ int mtgs_frame_gate_open(void);
 /* Frontend's thread: on as a pause is asked for, off before a resume. */
 void mtgs_frame_gate_stop(int on);
 
+/* Paced by the link (LinkBus.h): set at load, before the EE runs, while a
+ * link port is attached. retro_run then covers a fixed span of emulated
+ * time, not a frame: the EE runs on past a vsync without waiting at the
+ * gate, retro_run presents the first vsync it consumes in its span and keeps
+ * any later one as mtgs_pending, and it ends when the EE pauses itself at
+ * the span's end. */
+extern int mtgs_link_paced;
+/* Frontend's thread: whether this retro_run has presented a frame yet. */
+extern int mtgs_link_presented;
+/* Frontend's thread, while paced: MainLoop(false) returns, the ring drained,
+ * once this is nonzero, so retro_run can answer the EE. */
+extern int (*mtgs_consumer_break)(void);
+/* Any thread: wake a MainLoop(false) waiting on an empty ring. */
+void mtgs_wake_consumer(void);
+/* Frontend's thread: nothing is queued in the ring. */
+int mtgs_ring_empty(void);
+
 extern struct mtgs_frame mtgs_pending;
 /* The audio mark of the last vsync retro_run consumed. */
 extern uint32_t mtgs_presented_mark;
