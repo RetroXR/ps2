@@ -111,6 +111,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build zip libgl-dev libegl-dev zlib1g-dev
+          # The arm64 port is written for Clang (Android's compiler): it uses
+          # __builtin_shufflevector, which 22.04's GCC 11 does not have.
+          if [ "${{ matrix.arch }}" = arm64 ]; then sudo apt-get install -y clang-15; fi
 
       - uses: actions/checkout@v4
         with:
@@ -120,7 +123,11 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja $CORE_ARGS -DLRPS2_SMOKE_GATE=ON
+          cc=()
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            cc=(-DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15)
+          fi
+          cmake -S . -B build -G Ninja $CORE_ARGS "${cc[@]}" -DLRPS2_SMOKE_GATE=ON
           cmake --build build
 
       - name: Package
