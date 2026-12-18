@@ -15,6 +15,7 @@
 #
 #   Windows  pcsx2_libretro.dll.zip             containing pcsx2_libretro.dll
 #   Linux    pcsx2_libretro.so.zip              containing pcsx2_libretro.so
+#   Linux arm64 pcsx2_libretro_arm64.so.zip        containing pcsx2_libretro.so
 #   macOS    pcsx2_libretro_arm64.dylib.zip
 #            pcsx2_libretro_x86_64.dylib.zip
 #              each containing pcsx2_libretro.dylib
@@ -95,8 +96,16 @@ jobs:
   # The oldest Ubuntu runner: a shared library loads only against a glibc at
   # least as new as the one it was linked with.
   linux:
-    name: Linux x86_64
-    runs-on: ubuntu-22.04
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    # arm64 on GitHub's native arm64 runner (no cross compile): the same build,
+    # published beside the x86_64 one with an _arm64 suffix. The x86_64 asset
+    # keeps its old name, which retroXR builds already out there download.
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04, suffix: '' }
+          - { arch: arm64, runner: ubuntu-22.04-arm, suffix: _arm64 }
     steps:
       - name: Install dependencies
         run: |
@@ -125,14 +134,14 @@ jobs:
           mkdir -p stage
           strip --strip-all -o stage/pcsx2_libretro.so "${hits[0]}"
           readelf -d stage/pcsx2_libretro.so | grep NEEDED
-          (cd stage && zip -q -X ../pcsx2_libretro.so.zip pcsx2_libretro.so)
+          (cd stage && zip -q -X ../pcsx2_libretro${{ matrix.suffix }}.so.zip pcsx2_libretro.so)
           file stage/pcsx2_libretro.so
-          ls -lh pcsx2_libretro.so.zip
+          ls -lh pcsx2_libretro${{ matrix.suffix }}.so.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
-          path: pcsx2_libretro.so.zip
+          name: linux${{ matrix.suffix }}
+          path: pcsx2_libretro${{ matrix.suffix }}.so.zip
           if-no-files-found: error
 
   # Both architectures on one Apple Silicon runner, one per job. The Intel
@@ -241,6 +250,7 @@ jobs:
           gh release upload "$TAG" \
             dist/pcsx2_libretro.dll.zip \
             dist/pcsx2_libretro.so.zip \
+            dist/pcsx2_libretro_arm64.so.zip \
             dist/pcsx2_libretro_arm64.dylib.zip \
             dist/pcsx2_libretro_x86_64.dylib.zip \
             --repo "$GITHUB_REPOSITORY" --clobber
