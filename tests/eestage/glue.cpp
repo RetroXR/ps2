@@ -1,6 +1,8 @@
 /* What the real Interpreter.cpp and R5900Opcode*.cpp need around them for
  * tests/eestage, and C entry points for main.c. The EE sees a flat 32 MB
- * of RAM at every segment; a load from EESTAGE_EXIT ends execution. */
+ * of RAM at every segment; a load from EESTAGE_EXIT ends execution, and
+ * one from EESTAGE_LEAVE leaves it to be entered again, as the end of a
+ * frame does. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +16,7 @@
 
 #define EESTAGE_RAM  (32u * 1024u * 1024u)
 #define EESTAGE_EXIT 0x01F00000u
+#define EESTAGE_LEAVE 0x01E00000u
 
 alignas(16) cpuRegisters cpuRegs;
 R5900cpu* Cpu = &intCpu;
@@ -39,6 +42,7 @@ extern "C" retro_log_printf_t log_cb = eestage_log;
 static u8* s_ram;
 static int s_hooks;
 static int s_exited;
+static int s_left;
 
 extern "C" unsigned char* eestage_ram(void) { return s_ram; }
 extern "C" int eestage_hooks(void) { return s_hooks; }
@@ -67,7 +71,11 @@ extern "C" void eestage_execute(unsigned pc, unsigned elf_entry)
 	s_hooks        = 0;
 	s_exited       = 0;
 	intCpu.Reset();
-	intCpu.Execute();
+	do
+	{
+		s_left = 0;
+		intCpu.Execute();
+	} while (s_left);
 }
 
 /* The BIOS's EELOAD main: the game is about to be loaded. */
@@ -92,6 +100,12 @@ mem32_t vtlb_memRead32(u32 mem)
 	if ((mem & 0x1FFFFFFF) == EESTAGE_EXIT)
 	{
 		s_exited = 1;
+		Cpu->ExitExecution();
+		return 0;
+	}
+	if ((mem & 0x1FFFFFFF) == EESTAGE_LEAVE)
+	{
+		s_left = 1;
 		Cpu->ExitExecution();
 		return 0;
 	}

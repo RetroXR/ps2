@@ -473,6 +473,41 @@ static void intCancelInstruction(void)
 	fastjmp_jmp(&intJmpBuf, 0);
 }
 
+/* One step of the boot stages below. With the arm64 recompiler that is a run
+ * of native blocks, which chain into one another without coming back here, so
+ * a block that starts at the pc a stage is waiting for asks eeBootMayRun_arm64
+ * at its entry and hands control back. Interpreting the boot instead (the BIOS
+ * is a program like any other: its intro, browser and language screens) ran it
+ * at a third of full speed on a phone-class CPU. */
+#ifdef ARCH_ARM64
+static u32 s_boot_stop_pc = 0xFFFFFFFF; /* the pc the stage waits for */
+static u32 s_boot_pass_pc = 0xFFFFFFFF; /* entered from the loop: already seen */
+
+extern "C" u32 eeBootMayRun_arm64(u32 pc)
+{
+	if (g_GameStarted || pc != s_boot_stop_pc)
+		return 1;
+	if (pc != s_boot_pass_pc)
+		return 0;
+	s_boot_pass_pc = 0xFFFFFFFF;
+	return 1;
+}
+#endif
+
+static __fi void eeBootStep(u32 stop_pc)
+{
+#ifdef ARCH_ARM64
+	if (g_ee_block_runner)
+	{
+		s_boot_stop_pc = stop_pc;
+		s_boot_pass_pc = cpuRegs.pc;
+		g_ee_block_runner();
+		return;
+	}
+#endif
+	execI();
+}
+
 static void eeExecuteLoop(void)
 {
 	enum ExecuteState {
@@ -493,7 +528,11 @@ static void eeExecuteLoop(void)
 	/* volatile: a cancelled instruction comes back through fastjmp_set
 	 * below, which restores the registers it saved, and the stage reached
 	 * since then must survive that rather than revert to this one. */
-	volatile ExecuteState state = g_GameStarted ? GAME_RUNNING : RESET;
+	/* The same goes for GAME_LOADING. This loop is left and entered again for
+	 * every frame, and a game takes longer than one to load: back in RESET it
+	 * would wait for an EELOAD call that has been made already, never see the
+	 * game's entry point, and interpret the whole game. */
+	volatile ExecuteState state = g_GameStarted ? GAME_RUNNING : g_GameLoading ? GAME_LOADING : RESET;
 
 	// This will come back as zero the first time it runs, or on instruction cancel.
 	// It will come back as nonzero when we exit execution.
@@ -510,7 +549,7 @@ static void eeExecuteLoop(void)
 			{
 				do
 				{
-					execI();
+					eeBootStep(g_eeloadMain ? g_eeloadMain : EELOAD_START);
 				} while (cpuRegs.pc != (g_eeloadMain ? g_eeloadMain : EELOAD_START));
 
 				if (cpuRegs.pc == EELOAD_START)
@@ -551,7 +590,7 @@ static void eeExecuteLoop(void)
 			{
 				do
 				{
-					execI();
+					eeBootStep(ElfEntry);
 				} while (cpuRegs.pc != ElfEntry);
 				eeGameStarting();
 			}
