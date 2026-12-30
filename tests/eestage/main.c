@@ -14,6 +14,11 @@
  * jumps through EELOAD main again on its way out. EELOAD main must have
  * been hooked once, and the cancelled load must have left its register
  * as it was.
+ *
+ * The loop is also left and entered again for every frame, and a game takes
+ * longer than a frame to load. A second boot leaves it between EELOAD main
+ * and the game's entry point: entered again, it must still be waiting for
+ * the entry point, or the game stage is never reached.
  * C89. */
 #include <stdio.h>
 
@@ -34,6 +39,7 @@ unsigned       eestage_gpr(int n);
 #define T1 9
 #define T3 11
 #define T4 12
+#define T5 13
 #define S0 16
 
 #define OP_J(t)            (0x08000000u | (((t) >> 2) & 0x3FFFFFFu))
@@ -100,6 +106,18 @@ int main(void)
 	if (eestage_gpr(T1) != 0x1234)
 	{
 		printf("  FAIL: the cancelled load wrote its register (%08x)\n", eestage_gpr(T1));
+		failures++;
+	}
+
+	/* The same boot, left once on its way from EELOAD main to the game. */
+	put(EELOAD_MAIN + 0x08, OP_J(ELF_ENTRY - 0x10));
+	put(ELF_ENTRY - 0x10, OP_LUI(T5, 0x01E0));
+	put(ELF_ENTRY - 0x0c, OP_LW(T3, 0, T5));
+	eestage_execute(EELOAD_START - 0x10, ELF_ENTRY);
+	if (!eestage_exited() || !eestage_started() || eestage_hooks() != 1)
+	{
+		printf("  FAIL: left while the game loaded: exited %d, game stage %d, EELOAD main hooked %d times\n",
+				eestage_exited(), eestage_started(), eestage_hooks());
 		failures++;
 	}
 	eestage_free();

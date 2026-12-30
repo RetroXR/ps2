@@ -20,6 +20,7 @@
 #include "common/Pcsx2Defs.h"
 #include "common/Pcsx2Types.h"
 #include "R5900.h"
+#include "Elfheader.h"
 #include "R5900OpcodeTables.h"
 #include "Memory.h"
 #include "VU.h"
@@ -59,6 +60,7 @@ extern bool g_cop2MacroLast;      //   first op materializes x19/x27, last op re
 using namespace vixl::aarch64;
 
 extern "C" void eeRunBasicBlock_arm64(void); // Interpreter.cpp
+extern "C" u32 eeBootMayRun_arm64(u32 pc);   // Interpreter.cpp
 extern u32 cpuBlockCycles;                    // Interpreter.cpp
 // EE memory wrappers + misalign cancel (Interpreter.cpp), for native loads/stores.
 extern "C" u32  eeRead8_arm64(u32),  eeRead16_arm64(u32), eeRead32_arm64(u32);
@@ -4102,6 +4104,14 @@ namespace {
 	}
 
 
+	// Before the game starts, the pcs Interpreter.cpp's boot stages wait for. A
+	// block has to begin at each, and to ask before it runs.
+	bool IsBootStop(u32 pc)
+	{
+		return !g_GameStarted && (pc == EELOAD_START || (g_eeloadMain && pc == g_eeloadMain) ||
+			(g_GameLoading && pc == ElfEntry));
+	}
+
 	BlockFn CompileBlock(u32 pc)
 	{
 		if (s_code_pos + 8192 > kCodeCacheSize)
@@ -4203,6 +4213,19 @@ namespace {
 			s_stale = &s_exit_labels.back();
 			masm.Cbz(w0, s_stale); // source changed -> discarded, back to dispatcher
 		}
+		if (IsBootStop(pc))
+		{
+			masm.Mov(w0, pc);
+			masm.Mov(x16, reinterpret_cast<uint64_t>(&eeBootMayRun_arm64));
+			masm.Blr(x16);
+			if (!s_stale)
+			{
+				s_stale_pc = pc;
+				s_exit_labels.emplace_back();
+				s_stale = &s_exit_labels.back();
+			}
+			masm.Cbz(w0, s_stale); // a boot stage waits for this pc -> back to its loop
+		}
 
 		int n = 0;
 		u32 p = pc; // guest pc cursor advanced across the translated run
@@ -4216,6 +4239,15 @@ namespace {
 			s_emit_budget = (int)(kMaxInsns - n); // C.66: a COP2 run may not outlive the block
 			const u32 insn = memRead32(p);
 			s_emit_pc = p; // C.50: guest pc of the op being emitted (fastmem site bookkeeping)
+			if (n > 0 && IsBootStop(p)) // falls into a boot stop: that is a block of its own
+			{
+				StorePCImm(masm, p);
+				EmitCycleBookkeeping(masm, cyc);
+				s_rc.FlushDirty(masm, gpr);
+				EmitKnownExit(masm, p, 0);
+				done = true;
+				break;
+			}
 			// C.67: fuse the canonical unaligned pair into one host access. Both
 			// ops are consumed; the pair never straddles the block cap, and the
 			// second op is read from live memory exactly as EmitSimple would.
